@@ -48,6 +48,9 @@ var HintsCmd = BuildModeCommand(ModeConfig{
   It is faster than contour, has no options to tune, and likewise yields no
   text to search.
 
+  Give --strategy a list, such as axtree,vision,contour, to use the first one
+  that finds something. Running the command again moves to the next.
+
   The capture strategies scan the focused window. Use --capture-scope screen
   to scan the whole active screen instead, so notifications, panels and
   adjacent windows get hints too.

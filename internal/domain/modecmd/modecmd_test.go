@@ -1040,6 +1040,26 @@ func TestParse_CycleLists(t *testing.T) {
 	}
 }
 
+func TestCycleFrom(t *testing.T) {
+	cycle := []string{domain.StrategyAXTree, domain.StrategyVision, domain.StrategyContour}
+
+	for current, want := range map[string][]string{
+		domain.StrategyAXTree:  {domain.StrategyAXTree, domain.StrategyVision, domain.StrategyContour},
+		domain.StrategyVision:  {domain.StrategyVision, domain.StrategyContour, domain.StrategyAXTree},
+		domain.StrategyContour: {domain.StrategyContour, domain.StrategyAXTree, domain.StrategyVision},
+		domain.StrategySegment: {domain.StrategySegment},
+	} {
+		if got := modecmd.CycleFrom(cycle, current); !slices.Equal(got, want) {
+			t.Errorf("CycleFrom(%v, %q) = %v, want %v", cycle, current, got, want)
+		}
+	}
+
+	got := modecmd.CycleFrom(nil, domain.StrategyVision)
+	if !slices.Equal(got, []string{domain.StrategyVision}) {
+		t.Errorf("CycleFrom(nil, vision) = %v, want only vision", got)
+	}
+}
+
 func TestNextInCycle(t *testing.T) {
 	t.Parallel()
 

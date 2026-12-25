@@ -4,10 +4,12 @@ import (
 	"context"
 	"image"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/y3owk1n/neru/internal/adapter/ipc"
 	"github.com/y3owk1n/neru/internal/config"
+	"github.com/y3owk1n/neru/internal/derrors"
 	"github.com/y3owk1n/neru/internal/domain"
 	"github.com/y3owk1n/neru/internal/domain/element"
 )
@@ -101,6 +103,93 @@ func TestSimulation_RefreshHintsStrategy(t *testing.T) {
 
 	if mode := sim.app.CurrentMode(); mode != domain.ModeHints {
 		t.Fatalf("refresh left hints for %v", mode)
+	}
+}
+
+func TestSimulation_StrategyFallback(t *testing.T) {
+	save := simElement(t, "save", image.Rect(100, 100, 220, 140), "Save")
+	errCapture := derrors.New(derrors.CodeActionFailed, "capture failed")
+
+	for _, testCase := range []struct {
+		name     string
+		command  string
+		elements []*element.Element
+		captures int
+		wantIdle bool
+	}{
+		{"first entry works", "hints --strategy axtree,vision,contour", []*element.Element{save}, 0, false},
+		{"empty tree, then failed vision", "hints --strategy axtree,vision,contour", nil, 1, false},
+		{"last entry fails", "hints --strategy axtree,vision", nil, 0, true},
+		{"one strategy has no fallback", "hints --strategy vision", nil, 0, true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			sim := newSimHarness(t, refreshHintsConfig("hints"), testCase.elements)
+			sim.desktop.focusWindow(image.Rect(100, 100, 900, 700))
+			sim.vision.DetectElementsFunc = func(
+				context.Context, image.Rectangle, config.HintsVisionConfig, bool,
+			) ([]*element.Element, error) {
+				return nil, errCapture
+			}
+
+			resp := sim.app.HandleCommand(context.Background(), ipc.Command{
+				Action: domain.ModeNameHints,
+				Args:   strings.Fields(testCase.command)[1:],
+			})
+			if resp.Success == testCase.wantIdle {
+				t.Fatalf("success = %v (%s)", resp.Success, resp.Message)
+			}
+
+			if idle := sim.app.CurrentMode() == domain.ModeIdle; idle != testCase.wantIdle {
+				t.Fatalf("idle = %v, want %v", idle, testCase.wantIdle)
+			}
+
+			if got := len(sim.vision.onScreenAtCaptures()); got != testCase.captures {
+				t.Fatalf("contour ran %d times, want %d", got, testCase.captures)
+			}
+		})
+	}
+}
+
+// Pressing the command again after a fallback steps on from the strategy that
+// worked, and a refresh stays on it.
+func TestSimulation_StrategyFallbackCycle(t *testing.T) {
+	cfg := refreshHintsConfig("hints")
+	sim := newSimHarness(t, cfg, nil)
+	sim.desktop.focusWindow(image.Rect(100, 100, 900, 700))
+
+	run := func() {
+		t.Helper()
+
+		resp := sim.app.HandleCommand(context.Background(), ipc.Command{
+			Action: domain.ModeNameHints,
+			Args:   []string{"--strategy", "axtree,contour"},
+		})
+		if !resp.Success {
+			t.Fatalf("hints failed: %s", resp.Message)
+		}
+	}
+
+	run()
+
+	scans := len(sim.ax.scanFilters())
+
+	if resp := runRefreshHints(sim); !resp.Success {
+		t.Fatalf("refresh failed: %s", resp.Message)
+	}
+
+	if got := len(sim.vision.onScreenAtCaptures()); got != 2 {
+		t.Fatalf("contour ran %d times after the refresh, want 2", got)
+	}
+
+	// The next entry is axtree, still empty, so it wraps back to contour.
+	run()
+
+	if got := len(sim.vision.onScreenAtCaptures()); got != 3 {
+		t.Fatalf("contour ran %d times after cycling, want 3", got)
+	}
+
+	if len(sim.ax.scanFilters()) <= scans {
+		t.Fatal("cycling did not try axtree")
 	}
 }
 

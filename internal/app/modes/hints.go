@@ -155,10 +155,6 @@ func (h *handlerState) activateHintModeInternal(activation modecmd.Activation) {
 			zap.Error(bundleIDErr))
 	}
 
-	// Draw once, after screen filtering.
-	ctx, cancel := context.WithTimeout(h.ctx, HintTimeout)
-	defer cancel()
-
 	activationStart := time.Now()
 
 	overrides := h.resolveHintOverrides(activation)
@@ -168,50 +164,50 @@ func (h *handlerState) activateHintModeInternal(activation modecmd.Activation) {
 		strategy = overrides.strategy
 	}
 
-	if activation.Targets == nil && h.needsScreenCapturePermission(strategy) {
-		// The dialog is modal and can't run under h.mu (SystemPort contract).
-		// The activation resumes through outer once the user responds.
-		h.requestScreenCapturePermissionAndResume(activation)
-
-		return
-	}
-
-	if h.hints != nil && h.hints.Context != nil {
-		captureScope := h.config.Hints.CaptureScopeForApp(bundleID)
-		if overrides.captureScope != "" {
-			captureScope = overrides.captureScope
-		}
-
-		h.hints.Context.SetActiveScan(strategy, captureScope)
-	}
+	// A --strategy list falls through to the next entry when one fails or finds
+	// nothing. Auto refresh and in-session re-activations carry no list.
+	strategies := modecmd.CycleFrom(activation.StrategyCycle, strategy)
 
 	var (
 		domainHints    []*domainHint.Interface
 		domainHintsErr error
 	)
 
-	// A capture that sees Neru's windows would read the old labels as targets,
-	// so clear them first. A failed scan exits the mode.
-	if isRefresh && activation.Targets == nil && readsScreen(strategy) &&
-		h.hintService.CaptureShowsOwnWindows() {
-		h.clearOverlayFrameForRedraw()
-	}
+	for index, candidate := range strategies {
+		strategy = candidate
 
-	if activation.Targets != nil {
-		domainHints, domainHintsErr = h.labelTargets(
-			ctx, activation.Targets, bundleID, overrides.labelDirection,
+		if index > 0 {
+			// The session now runs this strategy, so refreshes and the cycle
+			// continue from it.
+			overrides.strategy = candidate
+			activation.Strategy = &candidate
+
+			if h.hints != nil && h.hints.Context != nil {
+				h.hints.Context.SetStrategyOverride(candidate)
+			}
+		}
+
+		if activation.Targets == nil && h.needsScreenCapturePermission(strategy) {
+			// The dialog is modal and can't run under h.mu (SystemPort contract).
+			// The activation resumes through outer once the user responds.
+			h.requestScreenCapturePermissionAndResume(activation)
+
+			return
+		}
+
+		isLast := index == len(strategies)-1
+
+		domainHints, domainHintsErr = h.scanHints(
+			activation, bundleID, strategy, overrides, activeScreenBounds, isRefresh, isLast,
 		)
-	} else {
-		domainHints, domainHintsErr = h.hintService.GenerateHints(
-			ctx,
-			overrides.filterRoles,
-			overrides.filterTextContains,
-			bundleID,
-			overrides.strategy,
-			overrides.captureScope,
-			overrides.labelDirection,
-			overrides.splitWord,
-		)
+		if isLast || (domainHintsErr == nil && len(domainHints) > 0) {
+			break
+		}
+
+		h.logger.Info("Hint strategy found nothing, trying the next",
+			zap.String("strategy", strategy),
+			zap.String("next_strategy", strategies[index+1]),
+			zap.Error(domainHintsErr))
 	}
 
 	if domainHintsErr != nil {
@@ -230,6 +226,8 @@ func (h *handlerState) activateHintModeInternal(activation modecmd.Activation) {
 			return
 		}
 
+		// Tell the caller nothing opened, as for an empty scan.
+		h.activationRefusal = domainHintsErr
 		h.abandonHintActivation(isRefresh)
 
 		return
@@ -237,15 +235,6 @@ func (h *handlerState) activateHintModeInternal(activation modecmd.Activation) {
 
 	debugElapsed(h.logger, activationStart, "Hints generated",
 		zap.Int("total_hints", len(domainHints)))
-
-	filteredHints := filterHintsForScreen(domainHints, activeScreenBounds)
-
-	h.logger.Debug("Filtered hints by screen",
-		zap.Int("total_hints", len(domainHints)),
-		zap.Int("filtered_hints", len(filteredHints)),
-		zap.String("screen_bounds", activeScreenBounds.String()))
-
-	domainHints = filteredHints
 
 	if len(domainHints) == 0 {
 		h.logger.Warn("No hints generated for action", zap.String("action", actionString))
@@ -328,6 +317,78 @@ func (h *handlerState) activateHintModeInternal(activation modecmd.Activation) {
 	h.watchUIForHints()
 
 	h.startIndicatorPolling(domain.ModeHints)
+}
+
+// scanHints runs one strategy, or labels the supplied targets, and returns the
+// hints on the active screen. A failed capture counts as an error unless
+// isLast, so the caller can try the next strategy.
+func (h *handlerState) scanHints(
+	activation modecmd.Activation,
+	bundleID string,
+	strategy string,
+	overrides hintOverrides,
+	screenBounds image.Rectangle,
+	isRefresh bool,
+	isLast bool,
+) ([]*domainHint.Interface, error) {
+	// Each strategy gets the whole budget, or a hung app would leave none for
+	// the ones after it.
+	ctx, cancel := context.WithTimeout(h.ctx, HintTimeout)
+	defer cancel()
+
+	if h.hints != nil && h.hints.Context != nil {
+		captureScope := h.config.Hints.CaptureScopeForApp(bundleID)
+		if overrides.captureScope != "" {
+			captureScope = overrides.captureScope
+		}
+
+		h.hints.Context.SetActiveScan(strategy, captureScope)
+	}
+
+	// A capture that sees Neru's windows would read the old labels as targets,
+	// so clear them first. A failed scan exits the mode.
+	if isRefresh && activation.Targets == nil && readsScreen(strategy) &&
+		h.hintService.CaptureShowsOwnWindows() {
+		h.clearOverlayFrameForRedraw()
+	}
+
+	var (
+		found []*domainHint.Interface
+		err   error
+	)
+
+	if activation.Targets != nil {
+		found, err = h.labelTargets(ctx, activation.Targets, bundleID, overrides.labelDirection)
+	} else {
+		generate := h.hintService.GenerateHints
+		if !isLast {
+			generate = h.hintService.ProbeHints
+		}
+
+		found, err = generate(
+			ctx,
+			overrides.filterRoles,
+			overrides.filterTextContains,
+			bundleID,
+			overrides.strategy,
+			overrides.captureScope,
+			overrides.labelDirection,
+			overrides.splitWord,
+		)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	onScreen := filterHintsForScreen(found, screenBounds)
+
+	h.logger.Debug("Filtered hints by screen",
+		zap.Int("total_hints", len(found)),
+		zap.Int("filtered_hints", len(onScreen)),
+		zap.String("screen_bounds", screenBounds.String()))
+
+	return onScreen, nil
 }
 
 // needsScreenCapturePermission reports whether strategy reads the screen and

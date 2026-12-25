@@ -376,6 +376,9 @@ replaces its earlier value unless its entry says it can be repeated.
 - The value in use may come from the config.
 - The list wraps, and falls back to its first entry if it does not name the
   value in use.
+- A strategy that fails or finds nothing is skipped for the next one, so
+  `hints --strategy axtree,vision` reads the screen when an app offers no
+  labels. The next press continues from the strategy that worked.
 - With `--toggle`, a press while the mode is on the last entry closes it
   instead of wrapping. `hints --strategy axtree,contour --toggle` opens on
   `axtree`, steps to `contour`, then closes.
@@ -455,7 +458,7 @@ Only hint elements whose text contains one of these, comma-separated and case-in
 
 Takes a value. Modes: `hints`.
 
-How hints find elements: axtree (accessibility tree), vision (OCR), contour (shape detection) or segment (controls and labels from pixels). A comma-separated list cycles, moving to the next value each time the command runs while the mode is open, as in --strategy=axtree,vision. With --toggle, running the command on the last value leaves the mode instead of wrapping.
+How hints find elements: axtree (accessibility tree), vision (OCR), contour (shape detection) or segment (controls and labels from pixels). A comma-separated list cycles, moving to the next value each time the command runs while the mode is open, as in --strategy=axtree,vision. A value that fails or finds nothing is skipped for the next one. With --toggle, running the command on the last value leaves the mode instead of wrapping.
 
 #### `--capture-scope`
 
