@@ -282,6 +282,76 @@ func TestSelectFrame(t *testing.T) {
 	}
 }
 
+func TestSoleActiveFrame(t *testing.T) {
+	var (
+		ide     = accRef{Name: "ide"}
+		browser = accRef{Name: "browser"}
+	)
+
+	cases := []struct {
+		name   string
+		scans  []appFramesScan
+		want   accRef
+		wantOK bool
+	}{
+		{
+			name: "one active window among showing ones",
+			scans: []appFramesScan{
+				{scanned: true, frames: []scannedFrame{{ref: browser, showing: true}}},
+				{scanned: true, frames: []scannedFrame{{ref: ide, active: true, showing: true}}},
+			},
+			want: ide, wantOK: true,
+		},
+		{
+			name: "two apps claim active",
+			scans: []appFramesScan{
+				{
+					scanned: true,
+					frames:  []scannedFrame{{ref: browser, active: true, showing: true}},
+				},
+				{scanned: true, frames: []scannedFrame{{ref: ide, active: true, showing: true}}},
+			},
+		},
+		{
+			name: "two windows of one app claim active",
+			scans: []appFramesScan{
+				{scanned: true, frames: []scannedFrame{
+					{ref: ide, active: true, showing: true},
+					{ref: ide, active: true, showing: true},
+				}},
+			},
+		},
+		{
+			name: "active but not showing",
+			scans: []appFramesScan{
+				{scanned: true, frames: []scannedFrame{{ref: ide, active: true}}},
+			},
+		},
+		{
+			name: "none active",
+			scans: []appFramesScan{
+				{scanned: true, frames: []scannedFrame{{ref: browser, showing: true}}},
+			},
+		},
+		{name: "skipped apps only", scans: []appFramesScan{{}, {}}},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, ok := soleActiveFrame(testCase.scans)
+			if ok != testCase.wantOK || got != testCase.want {
+				t.Errorf(
+					"soleActiveFrame() = (%+v, %v), want (%+v, %v)",
+					got,
+					ok,
+					testCase.want,
+					testCase.wantOK,
+				)
+			}
+		})
+	}
+}
+
 func TestStateBitset(t *testing.T) {
 	got := stateBitset(atspiStateShowing) // SHOWING = 25
 	if len(got) != atspiStateWords {

@@ -192,6 +192,11 @@ amd64-only.
 app_id, and per-app config keys on it. They expose no process ID, so anything
 that needs one is matched best-effort from the app_id.
 
+Hints find the focused window in the AT-SPI tree by app_id, then by title. On
+wlroots, an app that matches neither (JetBrains IDEs) gets hints only if
+exactly one window reports the ACTIVE state, since background windows can
+report it too.
+
 **App watcher.** All platforms report activation and deactivation. While
 hints auto-refresh watches, they also report front-app switches and the
 focused app's UI changes. Launch, terminate, Mission Control and menu tracking

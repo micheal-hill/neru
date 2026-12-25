@@ -57,7 +57,8 @@ func isNonTargetSurfaceApp(name string) bool {
 // (Wayland toplevel, or WM_CLASS on X11) beats ACTIVE, which marks background
 // frames on wlroots and Chromium under X11. Without an app_id the order is
 // ACTIVE and SHOWING, then ACTIVE, then SHOWING. An unmatched app_id falls back
-// the same way on KWin and X11. On wlroots no hints appear.
+// the same way on KWin and X11. On wlroots it takes the ACTIVE window if there
+// is exactly one, else no hints appear.
 func (c *Client) findActiveFrame(
 	ctx context.Context,
 	conn *dbus.Conn,
@@ -166,8 +167,26 @@ func (c *Client) findActiveFrame(
 			// X11 with no app matching WM_CLASS. Drop the identity and scan all.
 			haveFocused = false
 		default:
-			// wlroots. ACTIVE is unreliable, so an unresolved app gets no frame.
-			c.logFrameSelection(start, "focused-unresolved", len(apps), 0)
+			// wlroots, where some apps report an app_id and title that match
+			// nothing here (JetBrains IDEs). A background window can claim
+			// ACTIVE, so it decides only when a single window does.
+			scanned := 0
+
+			if len(matches) == 0 && backend == platform.BackendWaylandWlroots {
+				var scans []appFramesScan
+
+				scans, scanned = c.scanApps(
+					ctx, conn, apps, activeScanMetas(names), false, "", false,
+				)
+
+				if frame, ok := soleActiveFrame(scans); ok {
+					c.logFrameSelection(start, "sole-active", len(apps), scanned)
+
+					return frame, true
+				}
+			}
+
+			c.logFrameSelection(start, "focused-unresolved", len(apps), scanned)
 
 			return accRef{}, false
 		}
@@ -205,6 +224,43 @@ func (c *Client) findActiveFrame(
 	c.logFrameSelection(start, "full-scan", len(apps), scanned)
 
 	return frame, ok
+}
+
+// activeScanMetas skips the apps whose windows never count as the focused one:
+// virtual keyboards, system surfaces and the desktop shell.
+func activeScanMetas(names []string) []appMeta {
+	metas := make([]appMeta, len(names))
+	for index, name := range names {
+		metas[index].skip = isVirtualKeyboardApp(name) || isNonTargetSurfaceApp(name) ||
+			isDesktopShellApp(name)
+	}
+
+	return metas
+}
+
+// soleActiveFrame returns the ACTIVE and SHOWING frame if exactly one scanned
+// frame is. Several mean a background window claims ACTIVE too, and hints in
+// the wrong window are worse than none.
+func soleActiveFrame(scans []appFramesScan) (accRef, bool) {
+	var (
+		found accRef
+		count int
+	)
+
+	for _, scan := range scans {
+		for _, frame := range scan.frames {
+			if frame.active && frame.showing {
+				found = frame.ref
+				count++
+			}
+		}
+	}
+
+	if count != 1 {
+		return accRef{}, false
+	}
+
+	return found, true
 }
 
 // titleMissTTL is how long a failed title scan is trusted. Short, since some
